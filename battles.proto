@@ -1,51 +1,25 @@
 syntax = "proto3";
 package mnstrv2;
 
-import "google/protobuf/timestamp.proto";
 import "mnstr.proto";
-import "users.proto";
 
-message Battle {
-  string id = 1;
-  User challenger = 2;
-  Mnstr challenger_mnstr = 3;
-  User opponent = 4;
-  Mnstr opponent_mnstr = 5;
-  User winner = 6;
-  Mnstr winner_mnstr = 7;
-}
+// Battles replace the old `/ws/battle_queue` WebSocket.
+//
+// A client opens one server stream with `Join` and keeps it open while it is
+// in the battle area. Every lobby and battle update arrives on that stream as
+// a `BattleEvent`. Actions are plain unary calls; their results are returned
+// directly and also pushed to the other player as events.
+//
+// Every request carries the session `token`, like the Session, Mnstr and User
+// services. Dropping the `Join` stream is the same as calling `Leave`.
 
-message BattleLog {
-  string id = 1;
-  string battle_id = 2;
-  User user = 3;
-  Mnstr mnstr = 4;
-  BattleLogAction action = 5;
-  string data = 6;
-  google.protobuf.Timestamp created_at = 7;
-}
+// ---------------------------------------------------------------------------
+// Shared types
+// ---------------------------------------------------------------------------
 
-enum BattleLogAction {
-  BATTLE_LOG_ACTION_UNSPECIFIED = 0;
-  BATTLE_LOG_ACTION_JOINED = 1;
-  BATTLE_LOG_ACTION_ATTACKED = 2;
-  BATTLE_LOG_ACTION_DEFENDED = 3;
-  BATTLE_LOG_ACTION_MISSED = 4;
-  BATTLE_LOG_ACTION_HIT = 5;
-  BATTLE_LOG_ACTION_KILLED = 6;
-  BATTLE_LOG_ACTION_WON = 7;
-  BATTLE_LOG_ACTION_LOST = 8;
-  BATTLE_LOG_ACTION_ERROR = 9;
-}
-
-message BattleStatus {
-  string id = 1;
-  User user = 2;
-  Mnstr mnstr = 3;
-  User opponent = 4;
-  Battle battle = 5;
-  BattleStatusState status = 6;
-  google.protobuf.Timestamp updated_at = 8;
+message BattlePlayer {
+  string user_id = 1;
+  string display_name = 2;
 }
 
 enum BattleStatusState {
@@ -53,4 +27,283 @@ enum BattleStatusState {
   BATTLE_STATUS_STATE_IN_QUEUE = 1;
   BATTLE_STATUS_STATE_IN_BATTLE = 2;
   BATTLE_STATUS_STATE_WATCHING = 3;
+}
+
+// A player's presence in the battle lobby.
+message BattleStatus {
+  string id = 1;
+  string user_id = 2;
+  string display_name = 3;
+  optional string opponent_id = 4;
+  optional string opponent_name = 5;
+  optional string battle_id = 6;
+  BattleStatusState status = 7;
+}
+
+enum BattlePhase {
+  BATTLE_PHASE_UNSPECIFIED = 0;
+  // Challenge accepted; both players are picking a mnstr.
+  BATTLE_PHASE_CHOOSING_MNSTRS = 1;
+  // Both mnstrs chosen; players take turns.
+  BATTLE_PHASE_IN_PROGRESS = 2;
+  BATTLE_PHASE_ENDED = 3;
+}
+
+// The full, server-authoritative state of one battle.
+message BattleState {
+  string battle_id = 1;
+  BattlePhase phase = 2;
+  BattlePlayer challenger = 3;
+  BattlePlayer opponent = 4;
+  // Set once each player has chosen.
+  Mnstr challenger_mnstr = 5;
+  Mnstr opponent_mnstr = 6;
+  // Each player's mnstrs to choose from; only sent while choosing.
+  repeated Mnstr challenger_mnstrs = 7;
+  repeated Mnstr opponent_mnstrs = 8;
+  // Whose turn it is to act. Empty until the battle is in progress.
+  string turn_user_id = 9;
+}
+
+enum BattleTurnAction {
+  BATTLE_TURN_ACTION_UNSPECIFIED = 0;
+  BATTLE_TURN_ACTION_ATTACK = 1;
+  BATTLE_TURN_ACTION_DEFEND = 2;
+  BATTLE_TURN_ACTION_MAGIC = 3;
+}
+
+// What happened in one turn.
+message TurnResult {
+  string actor_user_id = 1;
+  string actor_mnstr_id = 2;
+  BattleTurnAction action = 3;
+  // Attack and magic: whether the move landed and how much health it took.
+  bool hit = 4;
+  bool missed = 5;
+  int32 damage = 6;
+  // Defend: how much defense was restored.
+  int32 defense = 7;
+}
+
+message BattleRewards {
+  int32 xp_awarded = 1;
+  int32 coins_awarded = 2;
+}
+
+message GameEnded {
+  BattleState state = 1;
+  string winner_id = 2;
+  string loser_id = 3;
+  BattleRewards winner_rewards = 4;
+  BattleRewards loser_rewards = 5;
+  // True when the loser ran away instead of being knocked out.
+  bool escaped = 6;
+}
+
+// ---------------------------------------------------------------------------
+// Stream events
+// ---------------------------------------------------------------------------
+
+message PlayerJoined {
+  BattleStatus status = 1;
+}
+
+message PlayerLeft {
+  BattlePlayer player = 1;
+}
+
+message PlayerStatusChanged {
+  BattleStatus status = 1;
+}
+
+message ChallengeReceived {
+  string challenge_id = 1;
+  BattlePlayer challenger = 2;
+  BattlePlayer opponent = 3;
+}
+
+message ChallengeCancelled {
+  string challenge_id = 1;
+  BattlePlayer challenger = 2;
+}
+
+message ChallengeRejected {
+  string challenge_id = 1;
+  BattlePlayer opponent = 2;
+}
+
+message ChallengeAccepted {
+  string challenge_id = 1;
+  BattlePlayer opponent = 2;
+  string battle_id = 3;
+}
+
+message GameStarted {
+  BattleState state = 1;
+}
+
+message MnstrChosen {
+  BattleState state = 1;
+  string user_id = 2;
+}
+
+message TurnTaken {
+  TurnResult result = 1;
+  BattleState state = 2;
+}
+
+message Rejoined {
+  BattleState state = 1;
+  string user_id = 2;
+}
+
+message BattleError {
+  string message = 1;
+  optional string battle_id = 2;
+}
+
+message BattleEvent {
+  string id = 1;
+  oneof payload {
+    // Lobby presence
+    PlayerJoined player_joined = 10;
+    PlayerLeft player_left = 11;
+    PlayerStatusChanged player_status_changed = 12;
+    // Challenges
+    ChallengeReceived challenge_received = 20;
+    ChallengeCancelled challenge_cancelled = 21;
+    ChallengeRejected challenge_rejected = 22;
+    ChallengeAccepted challenge_accepted = 23;
+    // Battle
+    GameStarted game_started = 30;
+    MnstrChosen mnstr_chosen = 31;
+    TurnTaken turn_taken = 32;
+    GameEnded game_ended = 33;
+    Rejoined rejoined = 34;
+    // Errors not tied to a request the client is waiting on
+    BattleError error = 90;
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Requests and responses
+// ---------------------------------------------------------------------------
+
+message JoinBattleQueueRequest {
+  string token = 1;
+}
+
+message LeaveBattleQueueRequest {
+  string token = 1;
+}
+
+message LeaveBattleQueueResponse {
+  bool success = 1;
+}
+
+message ListBattlePlayersRequest {
+  string token = 1;
+}
+
+message ListBattlePlayersResponse {
+  // Everyone in the lobby except the caller, one entry per player.
+  repeated BattleStatus statuses = 1;
+}
+
+message ChallengeRequest {
+  string token = 1;
+  string opponent_id = 2;
+}
+
+message ChallengeResponse {
+  string challenge_id = 1;
+}
+
+message CancelChallengeRequest {
+  string token = 1;
+  string challenge_id = 2;
+  string opponent_id = 3;
+}
+
+message CancelChallengeResponse {
+  bool success = 1;
+}
+
+message AcceptChallengeRequest {
+  string token = 1;
+  string challenge_id = 2;
+  string challenger_id = 3;
+}
+
+message AcceptChallengeResponse {
+  BattleState state = 1;
+}
+
+message RejectChallengeRequest {
+  string token = 1;
+  string challenge_id = 2;
+  string challenger_id = 3;
+}
+
+message RejectChallengeResponse {
+  bool success = 1;
+}
+
+message ChooseMnstrRequest {
+  string token = 1;
+  string battle_id = 2;
+  string mnstr_id = 3;
+}
+
+message ChooseMnstrResponse {
+  BattleState state = 1;
+}
+
+message TurnRequest {
+  string token = 1;
+  string battle_id = 2;
+}
+
+message TurnResponse {
+  TurnResult result = 1;
+  BattleState state = 2;
+  // Set when this turn knocked the other mnstr out.
+  GameEnded game_ended = 3;
+}
+
+message EscapeRequest {
+  string token = 1;
+  string battle_id = 2;
+}
+
+message EscapeResponse {
+  GameEnded game_ended = 1;
+}
+
+message RejoinRequest {
+  string token = 1;
+  string battle_id = 2;
+}
+
+message RejoinResponse {
+  BattleState state = 1;
+}
+
+service BattleService {
+  // Lobby
+  rpc Join(JoinBattleQueueRequest) returns (stream BattleEvent);
+  rpc Leave(LeaveBattleQueueRequest) returns (LeaveBattleQueueResponse);
+  rpc ListPlayers(ListBattlePlayersRequest) returns (ListBattlePlayersResponse);
+  rpc Challenge(ChallengeRequest) returns (ChallengeResponse);
+  rpc CancelChallenge(CancelChallengeRequest) returns (CancelChallengeResponse);
+  rpc AcceptChallenge(AcceptChallengeRequest) returns (AcceptChallengeResponse);
+  rpc RejectChallenge(RejectChallengeRequest) returns (RejectChallengeResponse);
+
+  // Battle
+  rpc ChooseMnstr(ChooseMnstrRequest) returns (ChooseMnstrResponse);
+  rpc Attack(TurnRequest) returns (TurnResponse);
+  rpc Defend(TurnRequest) returns (TurnResponse);
+  rpc Magic(TurnRequest) returns (TurnResponse);
+  rpc Escape(EscapeRequest) returns (EscapeResponse);
+  rpc Rejoin(RejoinRequest) returns (RejoinResponse);
 }
